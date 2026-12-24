@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>شجرة Arsany Nagy</title>
+<link href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@700&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--ivory:#fffdf8;--cream:#f1e7d3;--gold:#b59a62;--deep:#4a3f2b}
+*{box-sizing:border-box;margin:0;font-family:Tajawal,sans-serif}
+html,body{height:100%;overflow:hidden;background:linear-gradient(#fffdf8,#eadcc0);color:var(--deep)}
+canvas#c{position:fixed;inset:0;touch-action:none}
+header,footer{position:fixed;left:0;right:0;text-align:center;padding:14px;pointer-events:none}
+header{top:env(safe-area-inset-top,0px)}
+footer{bottom:env(safe-area-inset-bottom,0px)}
+h1{font-family:'Aref Ruqaa',serif;font-size:2.1rem;color:#8f7440}
+header p{font-size:.95rem;margin-top:4px}
+button{pointer-events:auto;border:1px solid var(--gold);border-radius:40px;padding:12px 22px;font-size:1rem;font-weight:700;background:var(--ivory);color:var(--deep)}
+button.main{background:var(--gold);color:#fff}
+dialog{width:min(94vw,420px);max-height:86vh;margin:auto;border:1px solid var(--gold);border-radius:24px;padding:20px;background:var(--ivory);color:var(--deep)}
+dialog::backdrop{background:#4a3f2b22}
+#form{margin-bottom:8px;max-height:60vh}
+h2{font-family:'Aref Ruqaa',serif;margin-bottom:8px}
+label{display:block;font-weight:700;margin:12px 0 6px}
+input,textarea,select{width:100%;padding:12px;border:1px solid #d8c9a6;border-radius:12px;background:#fff;color:var(--deep);font-size:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.row button{padding:8px 14px;font-size:.9rem;font-weight:500}
+.row button.sw{width:38px;height:38px;padding:0}
+.row button[aria-pressed=true]{outline:3px solid var(--deep);outline-offset:1px}
+.act{display:flex;gap:8px;margin-top:16px}
+.card{border:1px solid #d8c9a6;border-radius:14px;padding:12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<header><h1>شجرة Arsany Nagy</h1><p id="info"></p></header>
+<footer>
+<button class="main" id="add">حط هديتك تحت الشجرة</button>
+<button id="mine">هداياي</button>
+</footer>
+
+<dialog id="form">
+<h2>جهّز صندوقك</h2>
+<label for="name">اسمك</label><input id="name" maxlength="40">
+<label for="rel">إنت بالنسبة لي</label>
+<select id="rel"><option value="">اختار</option><option>صديق</option><option>شخص قريب</option><option>شخص عادي</option><option>حبيب</option></select>
+<div id="opts"></div>
+<label for="msg">رسالتك (هتتقفل لحد ٣١ ديسمبر ١١:٥٩ بالليل)</label><textarea id="msg" rows="4" maxlength="1000"></textarea>
+<p id="err" role="alert"></p>
+<div class="act"><button class="main" id="send">ضيف الهدية</button><button data-close>إلغاء</button></div>
+</dialog>
+
+<dialog id="open">
+<h2>هداياي</h2>
+<p id="state"></p>
+<input id="code" type="password" placeholder="كلمة السر">
+<div id="list"></div>
+<div class="act"><button class="main" id="unlock">افتح</button><button data-close>قفل</button></div>
+</dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* الإعدادات: حط بيانات Supabase هنا */
+const URL_DB = "https://qqimyxutxhrxqenpgloe.supabase.co";
+const KEY_DB = "sb_publishable_WNbvZvu-m9ZeNWMdMgB56A_cxgwhVZC";
+const OPEN_AT = new Date("2026-12-31T23:59:00+02:00");
+
+const $ = id => document.getElementById(id);
+const COLORS = ["#fffaf0","#efe2c6","#c2a66b","#e8c9c1","#8e2f3c","#2f4a3c","#27324d","#222222"];
+const OPTS = {
+  box:["لون الصندوق",COLORS],
+  rib:["لون الشريط",COLORS],
+  shape:["الشكل",["مكعب","طويل","عريض","دائري"]],
+  pat:["النقشة",["سادة","خطوط","نقط","نجوم"]],
+  top:["فوق الصندوق",["فيونكة","نجمة","قلب","كورة"]],
+  size:["الحجم",["صغير","وسط","كبير"]]
+};
+const pick = {box:0,rib:2,shape:0,pat:0,top:0,size:1};
+
+for (const [k,[title,list]] of Object.entries(OPTS)) {
+  const l = document.createElement("label"); l.textContent = title;
+  const row = document.createElement("div"); row.className = "row";
+  list.forEach((v,i) => {
+    const b = document.createElement("button");
+    if (v[0] === "#") { b.className="sw"; b.style.background=v; b.ariaLabel=title+" "+(i+1); }
+    else b.textContent = v;
+    b.setAttribute("aria-pressed", pick[k]===i);
+    b.onclick = () => { pick[k]=i; [...row.children].forEach((c,j)=>c.setAttribute("aria-pressed",i===j)); preview(); };
+    row.append(b);
+  });
+  $("opts").append(l,row);
+}
+
+/* التخزين */
+async function rpc(fn, body={}) {
+  const r = await fetch(URL_DB+"/rest/v1/rpc/"+fn, {method:"POST",
+    headers:{apikey:KEY_DB,"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  const t = await r.text();
+  if (!r.ok) throw new Error(t);
+  return t ? JSON.parse(t) : null;
+}
+let mem = [];
+try { mem = JSON.parse(localStorage.getItem("gifts")) || []; } catch(e) {}
+
+/* المشهد */
+let scene, cam, ren, tree, snow, ghost, boxes = [], count = 0;
+const mat = (c,m=.25,r=.65) => new THREE.MeshStandardMaterial({color:c,metalness:m,roughness:r});
+function add(parent, geo, m, x=0,y=0,z=0) {
+  const o = new THREE.Mesh(geo,m); o.position.set(x,y,z); o.castShadow = true; parent.add(o); return o;
+}
+function texture(base, ink, pat) {
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d");
+  g.fillStyle = base; g.fillRect(0,0,128,128);
+  g.fillStyle = ink; g.font = "24px serif";
+  for (let x=0;x<4;x++) {
+    if (pat===1) g.fillRect(x*32+10,0,8,128);
+    for (let y=0;y<4;y++) {
+      if (pat===2) { g.beginPath(); g.arc(x*32+16,y*32+16,5,0,7); g.fill(); }
+      if (pat===3) g.fillText("✦",x*32+(y%2)*12,y*32+24);
+    }
+  }
+  return new THREE.CanvasTexture(c);
+}
+function gift(s) {
+  const n = k => OPTS[k][1][s[k]] ? s[k] : 0;
+  const g = new THREE.Group();
+  const [w,h] = [[.7,.7],[.55,1.05],[1,.45],[.75,.65]][n("shape")];
+  const base = COLORS[n("box")], rib = COLORS[n("rib")];
+  const body = new THREE.MeshStandardMaterial({map:texture(base, n("rib")===n("box")?"#b59a62":rib, n("pat")), roughness:.6});
+  const gold = mat(rib,.45,.4);
+  const round = n("shape")===3;
+  add(g, round ? new THREE.CylinderGeometry(w/2,w/2,h,32) : new THREE.BoxGeometry(w,h,w), body, 0,h/2);
+  add(g, new THREE.BoxGeometry(w+.02,h+.02,.12), gold, 0,h/2);
+  add(g, new THREE.BoxGeometry(.12,h+.02,w+.02), gold, 0,h/2);
+  const t = n("top");
+  if (t===0) [-1,1].forEach(d => { const l = add(g,new THREE.TorusGeometry(.13,.045,8,20),gold,d*.12,h+.1); l.rotation.y = d*.4; });
+  if (t===1) add(g,new THREE.OctahedronGeometry(.18),gold,0,h+.18);
+  if (t===2) {
+    const p = new THREE.Shape();
+    p.moveTo(0,0); p.bezierCurveTo(-.35,.2,-.15,.45,0,.27); p.bezierCurveTo(.15,.45,.35,.2,0,0);
+    add(g,new THREE.ExtrudeGeometry(p,{depth:.08,bevelEnabled:false}),gold,0,h);
+  }
+  if (t===3) add(g,new THREE.SphereGeometry(.15,20,16),gold,0,h+.14);
+  g.scale.setScalar([.75,1,1.25][n("size")]);
+  return g;
+}
+function place(s) {
+  if (!scene) return;
+  const ring = Math.floor(count/10), a = count*Math.PI/5 + ring*.31 + .2, r = 2.5+ring*1.05;
+  const g = gift(s); g.position.set(Math.sin(a)*r,0,Math.cos(a)*r); g.rotation.y = a;
+  scene.add(g); boxes.push(g); count++;
+}
+function preview() {
+  if (!scene) return;
+  if (ghost) scene.remove(ghost);
+  ghost = gift(pick); ghost.position.set(0,0,4); scene.add(ghost);
+}
+function init() {
+  ren = new THREE.WebGLRenderer({canvas:$("c"),antialias:true,alpha:true});
+  ren.setPixelRatio(Math.min(devicePixelRatio,2));
+  ren.shadowMap.enabled = true;
+  scene = new THREE.Scene();
+  cam = new THREE.PerspectiveCamera(45,1,.1,100);
+  scene.add(new THREE.HemisphereLight(0xfffaf0,0xb59a62,.85));
+  const sun = new THREE.DirectionalLight(0xffffff,.55); sun.position.set(4,9,6); sun.castShadow = true; scene.add(sun);
+  const floor = add(scene,new THREE.CircleGeometry(7,64),mat("#f7efde",0,1));
+  floor.rotation.x = -Math.PI/2; floor.receiveShadow = true;
+  tree = new THREE.Group(); scene.add(tree);
+  add(tree,new THREE.CylinderGeometry(.28,.35,.9,16),mat("#8a6b45"),0,.45);
+  const green = mat("#3f5d4a",.05,.85), white = mat("#fffaf0",.1,.5), gold = mat("#c2a66b",.55,.35);
+  for (let i=0;i<6;i++) {
+    const r = 2.1-i*.3, y = 1.3+i*.62;
+    add(tree,new THREE.ConeGeometry(r,1.25,28),green,0,y);
+    const ringT = add(tree,new THREE.TorusGeometry(r*.93,.03,6,60),gold,0,y-.55); ringT.rotation.x = Math.PI/2;
+    for (let j=0;j<10-i;j++) {
+      const a = j/(10-i)*Math.PI*2+i*.6;
+      add(tree,new THREE.SphereGeometry(.1,16,12),j%2?white:gold,Math.sin(a)*r*.82,y-.36,Math.cos(a)*r*.82);
+    }
+  }
+  const star = new THREE.Shape();
+  for (let i=0;i<10;i++) { const a=i*Math.PI/5, r=i%2?.18:.45; star[i?"lineTo":"moveTo"](Math.sin(a)*r,Math.cos(a)*r); }
+  add(tree,new THREE.ExtrudeGeometry(star,{depth:.1,bevelEnabled:false}),new THREE.MeshStandardMaterial({color:"#d8bd7a",emissive:"#8a6a20"}),0,5.3,-.05);
+  const pts = [];
+  for (let i=0;i<700;i++) pts.push((Math.random()-.5)*14, Math.random()*9, (Math.random()-.5)*14);
+  const dot = document.createElement("canvas"); dot.width = dot.height = 32;
+  const d = dot.getContext("2d"); d.fillStyle="#fff"; d.shadowColor="#b59a62"; d.shadowBlur=5;
+  d.beginPath(); d.arc(16,16,9,0,7); d.fill();
+  const sg = new THREE.BufferGeometry(); sg.setAttribute("position",new THREE.Float32BufferAttribute(pts,3));
+  snow = new THREE.Points(sg,new THREE.PointsMaterial({size:.12,map:new THREE.CanvasTexture(dot),transparent:true,depthWrite:false}));
+  scene.add(snow);
+  let x = null, spin = 0, angle = 0;
+  $("c").onpointerdown = e => x = e.clientX;
+  onpointerup = onpointercancel = () => x = null;
+  onpointermove = e => { if (x!==null) { spin = (e.clientX-x)*.008; angle -= spin; x = e.clientX; } };
+  const resize = () => { ren.setSize(innerWidth,innerHeight); cam.aspect = innerWidth/innerHeight; cam.updateProjectionMatrix(); };
+  onresize = resize; resize();
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  (function loop() {
+    const dist = Math.max(12, 6.5/Math.min(cam.aspect,1)) + Math.floor(count/10)*1.6;
+    if (x===null && !still) angle += .002;
+    if (ghost) { ghost.rotation.y += .01; cam.position.set(0,2.6,8.5); cam.lookAt(0,-.7,4); }
+    else { cam.position.set(Math.sin(angle)*dist, 5.5, Math.cos(angle)*dist); cam.lookAt(0,2.3,0); }
+    if (!still) {
+      const p = snow.geometry.attributes.position;
+      for (let i=0;i<p.count;i++) { let y = p.getY(i)-.012; p.setY(i, y<0?9:y); }
+      p.needsUpdate = true;
+    }
+    ren.render(scene,cam); requestAnimationFrame(loop);
+  })();
+}
+
+function info() {
+  const s = Math.max(0, OPEN_AT - Date.now())/1000;
+  $("info").textContent = count+" صندوق تحت الشجرة" + (s ? "، الرسايل بتتفتح بعد "+Math.floor(s/86400)+" يوم و"+Math.floor(s/3600)%24+" ساعة و"+Math.floor(s/60)%60+" دقيقة" : "، الرسايل اتفتحت");
+}
+
+$("add").onclick = () => { $("err").textContent=""; preview(); $("form").showModal(); };
+$("mine").onclick = () => $("open").showModal();
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
+$("form").onclose = () => { if (ghost) { scene.remove(ghost); ghost=null; } };
+
+$("send").onclick = async () => {
+  const g = {name:$("name").value.trim(), relation:$("rel").value, message:$("msg").value.trim(), style:{...pick}};
+  if (!g.name || !g.relation || !g.message) return $("err").textContent = "اكتب اسمك واختار العلاقة واكتب رسالتك";
+  $("send").disabled = true;
+  try {
+    if (URL_DB) await rpc("add_gift",{p_name:g.name,p_relation:g.relation,p_message:g.message,p_style:g.style});
+    else { mem.push(g); try { localStorage.setItem("gifts",JSON.stringify(mem)); } catch(e) {} }
+    place(g.style); info(); $("form").close(); $("msg").value = "";
+    $("add").textContent = "هديتك وصلت 🎁 ضيف كمان";
+  } catch(e) { $("err").textContent = "الهدية متبعتتش، اتأكد من النت وجرب تاني"; }
+  $("send").disabled = false;
+};
+
+$("unlock").onclick = async () => {
+  $("list").textContent = "";
+  if (Date.now() < OPEN_AT) return $("state").textContent = "لسه بدري! الرسايل هتتفتح ٣١ ديسمبر الساعة ١١:٥٩ بالليل";
+  try {
+    const all = URL_DB ? await rpc("open_gifts",{p_code:$("code").value}) : mem;
+    $("state").textContent = all.length+" رسالة، وكل سنة وإنت طيب";
+    for (const g of all) {
+      const d = document.createElement("div"); d.className="card";
+      d.textContent = "🎁 "+g.name+" ("+g.relation+")\n"+g.message;
+      $("list").append(d);
+    }
+  } catch(e) { $("state").textContent = "كلمة السر غلط أو النت فاصل"; }
+};
+
+try { init(); } catch(e) { console.error(e); }
+(async () => {
+  try { (URL_DB ? await rpc("list_boxes") : mem.map(g=>g.style)).forEach(place); }
+  catch(e) { console.error(e); }
+  info(); setInterval(info,30000);
+})();
+</script>
+</body>
+</html>
